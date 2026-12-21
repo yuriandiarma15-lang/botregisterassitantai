@@ -1,6 +1,8 @@
 import asyncio
 import logging
 import re
+import html
+import sqlite3
 
 from datetime import datetime, timedelta
 
@@ -97,6 +99,59 @@ user_packages = {}
 user_proofs = {}
 user_payment_status = {}
 
+# Pengajuan Valetax disimpan di SQLite agar tidak hilang saat proses bot restart.
+VALETAX_DB_PATH = "valetax_applications.db"
+
+
+def init_valetax_db():
+    with sqlite3.connect(VALETAX_DB_PATH) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS valetax_applications (
+                user_id INTEGER PRIMARY KEY,
+                gmail TEXT NOT NULL,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+        """)
+        conn.commit()
+
+
+def save_valetax_application(user_id: int, gmail: str, status: str = "PENDING"):
+    with sqlite3.connect(VALETAX_DB_PATH) as conn:
+        conn.execute("""
+            INSERT INTO valetax_applications (user_id, gmail, status, created_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                gmail = excluded.gmail,
+                status = excluded.status,
+                created_at = excluded.created_at
+        """, (user_id, gmail, status, datetime.now().isoformat(timespec="seconds")))
+        conn.commit()
+
+
+def get_valetax_application(user_id: int):
+    with sqlite3.connect(VALETAX_DB_PATH) as conn:
+        row = conn.execute(
+            "SELECT user_id, gmail, status, created_at FROM valetax_applications WHERE user_id = ?",
+            (user_id,),
+        ).fetchone()
+    if not row:
+        return None
+    return {"user_id": row[0], "gmail": row[1], "status": row[2], "created_at": row[3]}
+
+
+def update_valetax_application_status(user_id: int, status: str):
+    with sqlite3.connect(VALETAX_DB_PATH) as conn:
+        conn.execute(
+            "UPDATE valetax_applications SET status = ? WHERE user_id = ?",
+            (status, user_id),
+        )
+        conn.commit()
+
+
+# Cache status runtime; data utama pengajuan tetap berada di SQLite.
+valetax_applications = {}
+
 
 # =========================================================
 # PACKAGE DATA (MENGIKUTI packages.py)
@@ -134,6 +189,107 @@ def get_package_keys() -> list:
 
 def calculate_expired(days: int) -> str:
     return (datetime.now() + timedelta(days=days)).strftime("%d-%m-%Y")
+
+
+# =========================================================
+# VALETAX FREE MEMBERSHIP APPLICATION
+# =========================================================
+
+
+def get_admin_id_list() -> list:
+    raw_ids = ADMIN_IDS if isinstance(ADMIN_IDS, (list, tuple, set)) else [ADMIN_IDS]
+    result = []
+    for item in raw_ids:
+        try:
+            admin_id = int(item)
+            if admin_id not in result:
+                result.append(admin_id)
+        except (TypeError, ValueError):
+            logger.warning("ADMIN_IDS tidak valid: %s", item)
+    return result
+
+
+async def start_valetax_application(user_id: int, chat_id: int):
+    user_packages[user_id] = "1month"
+    user_payment_status[user_id] = "WAITING_VALETAX_EMAIL"
+    await bot.send_message(
+        chat_id=chat_id,
+        text=(
+            "🎁 <b>AKSES GRATIS 1 BULAN — MITRA VALETAX</b>\n\n"
+            "Paket ini khusus untuk mitra Valetax dan tidak memerlukan pembayaran.\n\n"
+            "📧 Silakan kirim <b>alamat Gmail</b> yang terdaftar pada akun Valetax kamu.\n"
+            "Admin akan memeriksa pengajuan sebelum akses diaktifkan.\n\n"
+            "Contoh: <code>nama@gmail.com</code>"
+        ),
+        parse_mode="HTML",
+    )
+
+
+def is_valid_valetax_gmail(value: str) -> bool:
+    value = (value or "").strip()
+    return bool(re.fullmatch(
+        r"[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@gmail\.com",
+        value,
+        re.IGNORECASE,
+    ))
+
+
+async def send_valetax_application_to_admin(user_id: int, gmail: str) -> bool:
+    try:
+        user = await bot.get_chat(user_id)
+        first_name = getattr(user, "first_name", "") or ""
+        last_name = getattr(user, "last_name", "") or ""
+        full_name = html.escape((first_name + " " + last_name).strip() or "-")
+        username_value = getattr(user, "username", None)
+        username = f"@{html.escape(username_value)}" if username_value else "-"
+    except Exception:
+        logger.exception("Gagal mengambil profil Telegram user=%s", user_id)
+        full_name, username = "-", "-"
+
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="✅ APPROVE", callback_data=f"vapprove_{user_id}"),
+        InlineKeyboardButton(text="❌ REJECT", callback_data=f"vreject_{user_id}"),
+    ]])
+
+    admin_text = (
+        "📥 <b>PENGAJUAN MITRA VALETAX</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n\n"
+        f"👤 Nama Telegram: <b>{full_name}</b>\n"
+        f"Username: {username}\n"
+        f"Telegram ID: <code>{user_id}</code>\n"
+        f"📧 Gmail Valetax: <code>{html.escape(gmail)}</code>\n\n"
+        "📦 Paket: <b>1 Bulan (Mitra Valetax)</b>\n"
+        "💰 Harga: <b>GRATIS (Rp 0)</b>\n"
+        "⏳ Durasi: <b>30 hari</b>\n\n"
+        "🟡 <b>MENUNGGU PERSETUJUAN ADMIN</b>"
+    )
+
+    admin_ids = get_admin_id_list()
+    if not admin_ids:
+        raise RuntimeError("ADMIN_IDS belum diatur dengan benar di config.py")
+
+    delivered = 0
+    for admin_id in admin_ids:
+        try:
+            await bot.send_message(
+                chat_id=admin_id,
+                text=admin_text,
+                reply_markup=keyboard,
+                parse_mode="HTML",
+            )
+            delivered += 1
+        except Exception:
+            logger.exception("Gagal mengirim pengajuan Valetax ke admin_id=%s", admin_id)
+
+    if delivered == 0:
+        raise RuntimeError(
+            "Pengajuan tidak terkirim. Pastikan admin sudah membuka bot pribadi dan menekan /start."
+        )
+
+    save_valetax_application(user_id, gmail, "PENDING")
+    valetax_applications[user_id] = {"gmail": gmail, "status": "PENDING"}
+    user_payment_status[user_id] = "VALETAX_PENDING"
+    return True
 
 
 # =========================================================
@@ -542,7 +698,11 @@ def build_package_keyboard() -> InlineKeyboardMarkup:
 
         rows.append([
             InlineKeyboardButton(
-                text=f"{data['label']} - Rp {format_rupiah(data['price'])}",
+                text=(
+                    f"{data['label']} - GRATIS"
+                    if key == "1month"
+                    else f"{data['label']} - Rp {format_rupiah(data['price'])}"
+                ),
                 callback_data=f"pkg_{key}",
             )
         ])
@@ -552,8 +712,12 @@ def build_package_keyboard() -> InlineKeyboardMarkup:
 
 async def send_package_menu(chat_id: int):
     price_lines = "\n".join(
-        f"• <b>{get_package_data(key)['label']}</b> : "
-        f"Rp {format_rupiah(get_package_data(key)['price'])}"
+        (
+            f"• <b>{get_package_data(key)['label']}</b> : GRATIS"
+            if key == "1month"
+            else f"• <b>{get_package_data(key)['label']}</b> : "
+                 f"Rp {format_rupiah(get_package_data(key)['price'])}"
+        )
         for key in get_package_keys()
     )
 
@@ -573,8 +737,7 @@ Analisa XAUUSD berbasis AI
 
 ━━━━━━━━━━━━━━━━━━
 
-Pilih paket di bawah ini untuk
-menerima QRIS pembayaran.
+Pilih paket di bawah ini.\n\n🎁 Paket 1 Bulan GRATIS khusus Mitra Valetax memerlukan verifikasi Gmail.\nPaket lainnya menggunakan pembayaran QRIS.
 """,
         reply_markup=build_package_keyboard(),
         parse_mode="HTML",
@@ -596,6 +759,10 @@ async def send_payment_info(
     except KeyError:
         logger.warning("Paket tidak dikenali: %s", package_key)
         return False
+
+    if package_key == "1month":
+        await start_valetax_application(user_id=user_id, chat_id=chat_id)
+        return True
 
     user_packages[user_id] = package_key
     user_proofs.pop(user_id, None)
@@ -704,10 +871,9 @@ async def start(message: Message, command: CommandObject):
         if not sent:
             await message.answer(
                 """
-⚠️ <b>QRIS BELUM BERHASIL DIKIRIM</b>
+⚠️ <b>PROSES BELUM BERHASIL</b>
 
-Terjadi kendala saat menampilkan
-informasi pembayaran.
+Terjadi kendala saat memproses pilihan paket.
 
 Silakan tekan /start untuk mencoba kembali.
 """,
@@ -748,7 +914,7 @@ async def choose_package(callback: CallbackQuery):
     if not sent:
         await callback.message.answer(
             """
-⚠️ <b>QRIS BELUM BERHASIL DIKIRIM</b>
+⚠️ <b>PROSES BELUM BERHASIL</b>
 
 Silakan tekan /start untuk mencoba kembali.
 """,
@@ -805,6 +971,12 @@ dan menerima QRIS pembayaran.
         )
         return
 
+    if package_key == "1month":
+        await message.answer(
+            "Paket Mitra Valetax tidak memerlukan bukti pembayaran. Silakan kirim Gmail Valetax kamu.",
+        )
+        return
+
     try:
         data = get_package_data(package_key)
     except Exception:
@@ -846,10 +1018,10 @@ dan menerima QRIS pembayaran.
 👤 <b>DATA USER</b>
 
 Nama Telegram:
-<b>{full_name}</b>
+<b>{html.escape(full_name)}</b>
 
 Username:
-<b>{username}</b>
+<b>{html.escape(username)}</b>
 
 Telegram ID:
 <code>{user_id}</code>
@@ -936,52 +1108,227 @@ seperti Nama, Broker, atau Gmail.
 # TEXT MESSAGE HANDLER
 # =========================================================
 
-@dp.message(F.text)
+@dp.message(F.text & ~F.text.startswith("/"))
 async def text_message_handler(message: Message):
-    text = message.text or ""
+    user_id = message.from_user.id
+    text_value = (message.text or "").strip()
+    status = user_payment_status.get(user_id)
 
-    if text.startswith("/"):
+    # Admin dapat mengirim data performance melalui chat pribadi.
+    if is_admin(user_id):
+        await process_performance_message(message)
         return
 
-    if not is_admin(message.from_user.id):
-        user_id = message.from_user.id
-        package_key = user_packages.get(user_id)
-
-        if package_key:
-            status = user_payment_status.get(
-                user_id,
-                "WAITING_PROOF",
-            )
-
-            if status == "PROOF_SENT":
-                await message.answer(
-                    """
-🟡 <b>PEMBAYARAN SEDANG DIVERIFIKASI</b>
-
-Bukti pembayaran kamu sudah diteruskan
-kepada Admin.
-
-Mohon tunggu persetujuan Admin.
-""",
-                    parse_mode="HTML",
-                )
-            else:
-                await message.answer(
-                    """
-📸 Silakan kirim <b>screenshot bukti pembayaran</b>
-setelah menyelesaikan pembayaran.
-""",
-                    parse_mode="HTML",
-                )
-        else:
+    if status == "WAITING_VALETAX_EMAIL":
+        if not is_valid_valetax_gmail(text_value):
             await message.answer(
-                "Silakan tekan /start untuk memilih paket.",
+                """⚠️ <b>FORMAT GMAIL TIDAK VALID</b>
+
+Silakan kirim Gmail yang terdaftar pada akun Valetax.
+Contoh: <code>nama@gmail.com</code>""",
                 parse_mode="HTML",
             )
+            return
 
+        try:
+            sent = await send_valetax_application_to_admin(user_id, text_value)
+        except Exception:
+            logger.exception("Gagal memproses pengajuan Valetax | user=%s", user_id)
+            sent = False
+
+        if not sent:
+            await message.answer(
+                """❌ <b>PENGAJUAN BELUM BERHASIL DIKIRIM</b>
+
+Terjadi kendala saat menghubungi Admin. Silakan coba kirim ulang Gmail kamu.""",
+                parse_mode="HTML",
+            )
+            return
+
+        await message.answer(
+            """✅ <b>PENGAJUAN BERHASIL DIKIRIM</b>
+
+📦 Paket: <b>1 Bulan GRATIS</b>
+🤝 Program: <b>Mitra Valetax</b>
+
+Gmail kamu sudah dikirim kepada Admin untuk verifikasi.
+🟡 <b>Status: MENUNGGU PERSETUJUAN ADMIN</b>
+
+Kamu akan menerima notifikasi setelah pengajuan diproses.""",
+            parse_mode="HTML",
+        )
         return
 
-    await process_performance_message(message)
+    if status == "VALETAX_PENDING":
+        await message.answer(
+            "⏳ Pengajuan gratis Mitra Valetax kamu sedang diperiksa Admin.",
+        )
+        return
+
+    if status == "VALETAX_REJECTED":
+        await message.answer(
+            "❌ Pengajuan Valetax kamu ditolak. Hubungi Admin atau pilih paket lain melalui /start.",
+        )
+        return
+
+    if status == "WAITING_PROOF":
+        await message.answer(
+            "📸 Silakan kirim screenshot bukti pembayaran QRIS dalam bentuk foto.",
+        )
+        return
+
+    if status == "PROOF_SENT":
+        await message.answer(
+            "🟡 Bukti pembayaran kamu sudah diteruskan kepada Admin. Mohon tunggu persetujuan.",
+        )
+        return
+
+    await message.answer("Silakan tekan /start untuk memilih paket.")
+
+
+# =========================================================
+# VALETAX ADMIN APPROVE / REJECT
+# =========================================================
+
+@dp.callback_query(F.data.startswith("vapprove_"))
+async def approve_valetax(callback: CallbackQuery):
+    admin_id = callback.from_user.id
+    if not is_admin(admin_id):
+        await safe_callback_answer(callback, "Kamu tidak memiliki izin Admin.", True)
+        return
+
+    try:
+        user_id = int(callback.data.split("_", 1)[1])
+    except (ValueError, IndexError):
+        await safe_callback_answer(callback, "Data pengajuan tidak valid.", True)
+        return
+
+    application = get_valetax_application(user_id)
+    if not application or application["status"] != "PENDING":
+        await safe_callback_answer(callback, "Pengajuan tidak ditemukan atau sudah diproses.", True)
+        return
+
+    update_valetax_application_status(user_id, "PROCESSING")
+    gmail = application["gmail"]
+    now = datetime.now()
+    expired_date = now + timedelta(days=30)
+
+    try:
+        user = await bot.get_chat(user_id)
+        username = getattr(user, "username", None) or ""
+        first_name = getattr(user, "first_name", "") or ""
+        last_name = getattr(user, "last_name", "") or ""
+        full_name = (first_name + " " + last_name).strip()
+
+        member_data = {
+            "telegram_id": user_id,
+            "username": username,
+            "nama": full_name,
+            "paket": "1 Bulan (Mitra Valetax - GRATIS)",
+            "harga": 0,
+            "register": now.strftime("%d-%m-%Y"),
+            "expired": expired_date.strftime("%d-%m-%Y"),
+            "status": "ACTIVE",
+        }
+
+        saved = await asyncio.to_thread(save_member, member_data)
+        if saved is False:
+            raise RuntimeError("save_member mengembalikan False")
+
+    except Exception as error:
+        logger.exception("Gagal menyimpan member Valetax | user=%s", user_id)
+        update_valetax_application_status(user_id, "PENDING")
+        await safe_callback_answer(callback, "Gagal menyimpan ke Google Sheets.", True)
+        await callback.message.answer(
+            f"❌ <b>AKTIVASI BELUM SELESAI</b>\nUser ID: <code>{user_id}</code>\nError: <code>{html.escape(str(error))}</code>",
+            parse_mode="HTML",
+        )
+        return
+
+    update_valetax_application_status(user_id, "APPROVED")
+    valetax_applications[user_id] = {"gmail": gmail, "status": "APPROVED"}
+    user_payment_status[user_id] = "APPROVED"
+    user_packages[user_id] = "1month"
+
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="🤖 BUKA AI ASSISTANT", url=SIGNAL_BOT)
+    ]])
+
+    try:
+        await bot.send_message(
+            chat_id=user_id,
+            text=f"""🎉 <b>PENGAJUAN DISETUJUI</b>
+
+🤝 Program: <b>Mitra Valetax</b>
+📦 Paket: <b>1 Bulan</b>
+💰 Harga: <b>GRATIS</b>
+⏳ Masa akses: <b>30 Hari</b>
+
+📅 Aktivasi: {format_date_indonesia(now)}
+📅 Berakhir: {format_date_indonesia(expired_date)}
+
+✅ Membership kamu sudah aktif. Klik tombol di bawah untuk membuka AI Assistant.""",
+            reply_markup=keyboard,
+            parse_mode="HTML",
+        )
+    except Exception:
+        logger.exception("Member tersimpan tetapi notifikasi gagal dikirim | user=%s", user_id)
+
+    await remove_keyboard(callback.message)
+    await callback.message.answer(
+        f"""✅ <b>VALETAX APPLICATION APPROVED</b>
+
+Telegram ID: <code>{user_id}</code>
+Gmail: <code>{html.escape(gmail)}</code>
+Paket: 1 Bulan | Harga: GRATIS | Durasi: 30 Hari
+Status: <b>ACTIVE</b>""",
+        parse_mode="HTML",
+    )
+    await safe_callback_answer(callback, "Pengajuan disetujui.")
+    logger.info("Valetax approved | user=%s | admin=%s", user_id, admin_id)
+
+
+@dp.callback_query(F.data.startswith("vreject_"))
+async def reject_valetax(callback: CallbackQuery):
+    admin_id = callback.from_user.id
+    if not is_admin(admin_id):
+        await safe_callback_answer(callback, "Kamu tidak memiliki izin Admin.", True)
+        return
+
+    try:
+        user_id = int(callback.data.split("_", 1)[1])
+    except (ValueError, IndexError):
+        await safe_callback_answer(callback, "Data pengajuan tidak valid.", True)
+        return
+
+    application = get_valetax_application(user_id)
+    if not application or application["status"] != "PENDING":
+        await safe_callback_answer(callback, "Pengajuan tidak ditemukan atau sudah diproses.", True)
+        return
+
+    update_valetax_application_status(user_id, "REJECTED")
+    valetax_applications[user_id] = {"gmail": application["gmail"], "status": "REJECTED"}
+    user_payment_status[user_id] = "VALETAX_REJECTED"
+
+    try:
+        await bot.send_message(
+            chat_id=user_id,
+            text="""❌ <b>PENGAJUAN VALETAX DITOLAK</b>
+
+Mohon maaf, pengajuan paket gratis Mitra Valetax kamu belum disetujui.
+Silakan hubungi Admin untuk informasi lebih lanjut.""",
+            parse_mode="HTML",
+        )
+    except Exception:
+        logger.exception("Gagal mengirim notifikasi penolakan Valetax | user=%s", user_id)
+
+    await remove_keyboard(callback.message)
+    await callback.message.answer(
+        f"❌ <b>VALETAX APPLICATION REJECTED</b>\nTelegram ID: <code>{user_id}</code>\nGmail: <code>{html.escape(application['gmail'])}</code>\nStatus: <b>REJECTED</b>",
+        parse_mode="HTML",
+    )
+    await safe_callback_answer(callback, "Pengajuan ditolak.")
+    logger.info("Valetax rejected | user=%s | admin=%s", user_id, admin_id)
 
 
 # =========================================================
@@ -1009,6 +1356,22 @@ async def approve(callback: CallbackQuery):
         return
 
     package_key = user_packages.get(user_id)
+
+    if package_key == "1month":
+        await safe_callback_answer(
+            callback,
+            "Paket gratis Valetax harus diproses melalui tombol Valetax.",
+            True,
+        )
+        return
+
+    if user_payment_status.get(user_id) != "PROOF_SENT":
+        await safe_callback_answer(
+            callback,
+            "Bukti pembayaran belum diterima atau sudah diproses.",
+            True,
+        )
+        return
 
     if package_key not in PACKAGE_MAP:
         await safe_callback_answer(
@@ -1233,6 +1596,14 @@ async def reject(callback: CallbackQuery):
         await safe_callback_answer(
             callback,
             "Membership sudah disetujui.",
+            True,
+        )
+        return
+
+    if user_payment_status.get(user_id) != "PROOF_SENT":
+        await safe_callback_answer(
+            callback,
+            "Bukti pembayaran tidak ditemukan atau sudah diproses.",
             True,
         )
         return
@@ -1467,6 +1838,8 @@ di Channel Umum dan memiliki izin posting.
 # =========================================================
 
 async def main():
+    init_valetax_db()
+    logger.info("Database pengajuan Valetax: %s", VALETAX_DB_PATH)
     logger.info("==========================================")
     logger.info("XAU AI Assistant Bot Running")
 
@@ -1482,7 +1855,8 @@ async def main():
         )
 
     logger.info("Akses grup diskusi: NONAKTIF")
-    logger.info("User tidak diminta Nama / Broker / Gmail")
+    logger.info("Paket 1 Bulan GRATIS: verifikasi Gmail Mitra Valetax")
+    logger.info("Paket berbayar: verifikasi bukti QRIS")
     logger.info("Performance channel: AKTIF")
     logger.info("Public Channel ID: %s", PUBLIC_CHANNEL_ID)
     logger.info("Payment Group ID: %s", PAYMENT_GROUP_ID)
