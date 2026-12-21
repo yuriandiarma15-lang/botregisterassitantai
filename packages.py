@@ -1,5 +1,3 @@
-from datetime import datetime
-
 
 # =========================================================
 # PACKAGE
@@ -7,8 +5,8 @@ from datetime import datetime
 
 PACKAGE_MAP = {
     "1month": {
-        "label": "1 Bulan",
-        "price": 299000,
+        "label": "1 Bulan (Mitra Valetax - GRATIS)",
+        "price": 0,
         "days": 30
     },
     "6month": {
