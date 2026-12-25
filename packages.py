@@ -5,8 +5,8 @@
 
 PACKAGE_MAP = {
     "1month": {
-        "label": "1 Bulan (Mitra Valetax - GRATIS)",
-        "price": 0,
+        "label": "1 Bulan",
+        "price": 300000,
         "days": 30
     },
     "6month": {
