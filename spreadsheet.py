@@ -1,3 +1,4 @@
+
 import os
 import json
 
@@ -123,6 +124,66 @@ def save_member(data):
         print(e)
 
         return False
+
+
+# =========================================================
+# CHECK TELEGRAM ID - TRIAL ELIGIBILITY
+# =========================================================
+
+def has_telegram_id(telegram_id):
+
+    try:
+
+        target_id = str(
+            telegram_id
+        ).strip()
+
+        print(
+            "[TRIAL CHECK] "
+            f"Mengecek Telegram ID: {target_id}"
+        )
+
+        records = sheet.get_all_records()
+
+        for row in records:
+
+            existing_id = str(
+                row.get(
+                    "telegram_id",
+                    ""
+                )
+            ).strip()
+
+            # Telegram ID pernah tercatat
+            if existing_id == target_id:
+
+                print(
+                    "[TRIAL CHECK] "
+                    f"Telegram ID {target_id} "
+                    "SUDAH TERDAFTAR."
+                )
+
+                return True
+
+        print(
+            "[TRIAL CHECK] "
+            f"Telegram ID {target_id} "
+            "BELUM PERNAH TERDAFTAR."
+        )
+
+        return False
+
+    except Exception as e:
+
+        print(
+            "[TRIAL CHECK] "
+            "Gagal mengecek Google Sheets:"
+        )
+
+        print(e)
+
+        # Jangan memberikan trial jika pengecekan gagal
+        raise
 
 
 # =========================================================
@@ -332,7 +393,7 @@ def get_expired_group_members():
             "[EXPIRED] "
             f"Ditemukan "
             f"{len(expired_members)} "
-            f"member expired."
+            "member expired."
         )
 
 
@@ -449,7 +510,7 @@ def update_member_status(
         print(
             "[SHEET] "
             f"Telegram ID {telegram_id} "
-            f"tidak ditemukan."
+            "tidak ditemukan."
         )
 
 
