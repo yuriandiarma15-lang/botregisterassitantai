@@ -59,6 +59,7 @@ TRIAL_HEADERS = [
 # =========================================================
 
 try:
+
     service_account_info = json.loads(
         os.environ["GOOGLE_SERVICE_ACCOUNT"]
     )
@@ -81,40 +82,37 @@ try:
     print("[GOOGLE SHEETS] Connected successfully.")
 
 except Exception as e:
+
     print("[GOOGLE SHEETS] Connection failed:", e)
     raise
 
 
 # =========================================================
-# READ WORKSHEET WITHOUT get_all_records HEADER ERROR
+# READ WORKSHEET USING FIXED HEADERS
 # =========================================================
 
 def read_records(worksheet, expected_headers):
-    """
-    Membaca worksheet menggunakan header yang sudah ditentukan.
-
-    Menghindari error gspread:
-    the header row in the worksheet contains duplicates: ['']
-
-    Kolom kosong setelah header terakhir akan diabaikan.
-    """
 
     try:
+
         all_values = worksheet.get_all_values()
 
         if not all_values:
-            return []
+            raise ValueError(
+                f"Worksheet {worksheet.title} kosong."
+            )
 
         actual_headers = [
             str(value).strip()
             for value in all_values[0]
         ]
 
-        # Hapus kolom kosong di bagian paling kanan
+        # Abaikan kolom kosong di sebelah kanan
         while actual_headers and actual_headers[-1] == "":
             actual_headers.pop()
 
         if actual_headers != expected_headers:
+
             raise ValueError(
                 f"Header worksheet '{worksheet.title}' tidak sesuai.\n"
                 f"Seharusnya: {expected_headers}\n"
@@ -125,8 +123,9 @@ def read_records(worksheet, expected_headers):
 
         for row in all_values[1:]:
 
-            # Abaikan baris yang seluruh kolomnya kosong
-            if not any(str(value).strip() for value in row):
+            if not any(
+                str(value).strip() for value in row
+            ):
                 continue
 
             row_data = {}
@@ -143,10 +142,12 @@ def read_records(worksheet, expected_headers):
         return records
 
     except Exception as e:
+
         print(
             f"[GOOGLE SHEETS] Gagal membaca "
             f"{worksheet.title}: {e}"
         )
+
         raise
 
 
@@ -157,6 +158,7 @@ def read_records(worksheet, expected_headers):
 def get_trial_sheet():
 
     try:
+
         trial_ws = spreadsheet.worksheet(
             TRIAL_SHEET_NAME
         )
@@ -171,8 +173,9 @@ def get_trial_sheet():
             cols=len(TRIAL_HEADERS)
         )
 
-        trial_ws.append_row(
-            TRIAL_HEADERS
+        trial_ws.update(
+            range_name="A1:G1",
+            values=[TRIAL_HEADERS]
         )
 
     headers = [
@@ -219,10 +222,7 @@ def save_member(data):
             data.get("telegram_id", ""),
             data.get("username", ""),
             data.get("nama", ""),
-
-            # Kompatibilitas dengan data lama
             data.get("broker", ""),
-
             data.get("harga", ""),
             data.get("register", ""),
             data.get("expired", ""),
@@ -250,7 +250,7 @@ def save_member(data):
 
 # =========================================================
 # CHECK TELEGRAM ID
-# CHECK MEMBERS AND TRIALS
+# TRIALS WORKSHEET ONLY
 # =========================================================
 
 def has_telegram_id(telegram_id):
@@ -265,32 +265,9 @@ def has_telegram_id(telegram_id):
             f"[TRIAL CHECK] Mengecek Telegram ID: {target_id}"
         )
 
-        # ---------------------------------------------
-        # CHECK MEMBERS
-        # ---------------------------------------------
-
-        member_records = read_records(
-            sheet,
-            MEMBER_HEADERS
-        )
-
-        for row in member_records:
-
-            existing_id = str(
-                row.get("telegram_id", "")
-            ).strip()
-
-            if existing_id == target_id:
-
-                print(
-                    "[TRIAL CHECK] ID ditemukan di Members."
-                )
-
-                return True
-
-        # ---------------------------------------------
-        # CHECK TRIALS
-        # ---------------------------------------------
+        # PENTING:
+        # HANYA MEMBACA WORKSHEET TRIALS.
+        # TIDAK MEMBACA WORKSHEET MEMBERS.
 
         trial_records = read_records(
             trial_sheet,
@@ -312,7 +289,7 @@ def has_telegram_id(telegram_id):
                 return True
 
         print(
-            "[TRIAL CHECK] ID belum pernah tercatat."
+            "[TRIAL CHECK] ID belum pernah menggunakan trial."
         )
 
         return False
@@ -320,11 +297,12 @@ def has_telegram_id(telegram_id):
     except Exception as e:
 
         print(
-            "[TRIAL CHECK] Gagal mengecek Google Sheets:",
+            "[TRIAL CHECK] Gagal membaca worksheet Trials:",
             e
         )
 
-        # Jangan memberikan trial jika database gagal
+        # Fail closed:
+        # Jangan memberikan trial jika Google Sheets gagal.
         raise
 
 
@@ -354,7 +332,6 @@ def get_trial_by_id(telegram_id):
             if existing_id == target_id:
 
                 result = dict(row)
-
                 result["row_number"] = index
 
                 return result
@@ -384,19 +361,20 @@ def create_trial(data, duration_minutes=60):
         ).strip()
 
         if not telegram_id:
+
             raise ValueError(
                 "Telegram ID kosong."
             )
 
         # ---------------------------------------------
-        # DOUBLE CHECK TELEGRAM ID
+        # CHECK TRIALS ONLY
         # ---------------------------------------------
 
         if has_telegram_id(telegram_id):
 
             print(
                 f"[TRIAL] ID {telegram_id} "
-                "sudah pernah tercatat."
+                "sudah pernah tercatat di Trials."
             )
 
             return False
@@ -422,7 +400,7 @@ def create_trial(data, duration_minutes=60):
         )
 
         # ---------------------------------------------
-        # SAVE TO GOOGLE SHEETS
+        # SAVE TRIAL
         # ---------------------------------------------
 
         trial_sheet.append_row(
@@ -626,31 +604,13 @@ def get_expired_group_members():
             if status != "ACTIVE":
                 continue
 
-            # -----------------------------------------
-            # PACKAGE CHECK
-            # -----------------------------------------
-            # Struktur Members saat ini tidak memiliki
-            # kolom "paket". Jika data paket lama masih
-            # tersimpan di kolom broker, data tersebut
-            # tetap bisa dikenali.
-            # -----------------------------------------
-
-            package_name = str(
-                row.get("paket", "")
-                or row.get("broker", "")
-            ).strip().lower()
-
-            group_package = (
-                "6 bulan" in package_name
-                or "6month" in package_name
-                or "12 bulan" in package_name
-                or "12month" in package_name
-                or "3 tahun" in package_name
-                or "permanent" in package_name
-            )
-
-            if not group_package:
-                continue
+            # Catatan:
+            # Worksheet Members saat ini tidak memiliki
+            # kolom "paket". Karena itu fungsi ini tidak
+            # dapat membedakan paket 1, 6, 12 bulan, atau
+            # 3 tahun berdasarkan data yang tersedia.
+            #
+            # Jangan memakai kolom broker sebagai paket.
 
             expired_text = str(
                 row.get("expired", "")
@@ -752,6 +712,7 @@ def update_member_status(telegram_id, new_status):
                 continue
 
             # Kolom H = status
+
             sheet.update_cell(
                 index,
                 8,
