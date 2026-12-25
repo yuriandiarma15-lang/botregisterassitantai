@@ -26,28 +26,22 @@ SCOPES = [
 
 
 # =========================================================
-# GOOGLE AUTHENTICATION
+# WORKSHEET HEADERS
 # =========================================================
 
-service_account_info = json.loads(
-    os.environ["GOOGLE_SERVICE_ACCOUNT"]
-)
-
-creds = Credentials.from_service_account_info(
-    service_account_info,
-    scopes=SCOPES
-)
-
-client = gspread.authorize(creds)
-
-spreadsheet = client.open_by_key(SPREADSHEET_ID)
-
-sheet = spreadsheet.worksheet(SHEET_NAME)
-
-
-# =========================================================
-# CREATE / OPEN TRIALS WORKSHEET
-# =========================================================
+MEMBER_HEADERS = [
+    "telegram_id",
+    "username",
+    "nama",
+    "broker",
+    "harga",
+    "register",
+    "expired",
+    "status",
+    "referral",
+    "id_wallet",
+    "gmail_broker"
+]
 
 TRIAL_HEADERS = [
     "telegram_id",
@@ -60,35 +54,151 @@ TRIAL_HEADERS = [
 ]
 
 
+# =========================================================
+# GOOGLE AUTHENTICATION
+# =========================================================
+
+try:
+    service_account_info = json.loads(
+        os.environ["GOOGLE_SERVICE_ACCOUNT"]
+    )
+
+    creds = Credentials.from_service_account_info(
+        service_account_info,
+        scopes=SCOPES
+    )
+
+    client = gspread.authorize(creds)
+
+    spreadsheet = client.open_by_key(
+        SPREADSHEET_ID
+    )
+
+    sheet = spreadsheet.worksheet(
+        SHEET_NAME
+    )
+
+    print("[GOOGLE SHEETS] Connected successfully.")
+
+except Exception as e:
+    print("[GOOGLE SHEETS] Connection failed:", e)
+    raise
+
+
+# =========================================================
+# READ WORKSHEET WITHOUT get_all_records HEADER ERROR
+# =========================================================
+
+def read_records(worksheet, expected_headers):
+    """
+    Membaca worksheet menggunakan header yang sudah ditentukan.
+
+    Menghindari error gspread:
+    the header row in the worksheet contains duplicates: ['']
+
+    Kolom kosong setelah header terakhir akan diabaikan.
+    """
+
+    try:
+        all_values = worksheet.get_all_values()
+
+        if not all_values:
+            return []
+
+        actual_headers = [
+            str(value).strip()
+            for value in all_values[0]
+        ]
+
+        # Hapus kolom kosong di bagian paling kanan
+        while actual_headers and actual_headers[-1] == "":
+            actual_headers.pop()
+
+        if actual_headers != expected_headers:
+            raise ValueError(
+                f"Header worksheet '{worksheet.title}' tidak sesuai.\n"
+                f"Seharusnya: {expected_headers}\n"
+                f"Ditemukan: {actual_headers}"
+            )
+
+        records = []
+
+        for row in all_values[1:]:
+
+            # Abaikan baris yang seluruh kolomnya kosong
+            if not any(str(value).strip() for value in row):
+                continue
+
+            row_data = {}
+
+            for index, header in enumerate(expected_headers):
+
+                if index < len(row):
+                    row_data[header] = row[index]
+                else:
+                    row_data[header] = ""
+
+            records.append(row_data)
+
+        return records
+
+    except Exception as e:
+        print(
+            f"[GOOGLE SHEETS] Gagal membaca "
+            f"{worksheet.title}: {e}"
+        )
+        raise
+
+
+# =========================================================
+# CREATE / OPEN TRIALS WORKSHEET
+# =========================================================
+
 def get_trial_sheet():
 
     try:
-        trial_sheet = spreadsheet.worksheet(
+        trial_ws = spreadsheet.worksheet(
             TRIAL_SHEET_NAME
         )
 
     except gspread.WorksheetNotFound:
 
-        trial_sheet = spreadsheet.add_worksheet(
+        print("[TRIAL] Membuat worksheet Trials baru.")
+
+        trial_ws = spreadsheet.add_worksheet(
             title=TRIAL_SHEET_NAME,
             rows=1000,
             cols=len(TRIAL_HEADERS)
         )
 
-        trial_sheet.append_row(TRIAL_HEADERS)
-
-    headers = trial_sheet.row_values(1)
-
-    if not headers:
-        trial_sheet.append_row(TRIAL_HEADERS)
-
-    elif headers != TRIAL_HEADERS:
-        raise Exception(
-            "Header worksheet Trials tidak sesuai. "
-            f"Header yang diperlukan: {TRIAL_HEADERS}"
+        trial_ws.append_row(
+            TRIAL_HEADERS
         )
 
-    return trial_sheet
+    headers = [
+        str(value).strip()
+        for value in trial_ws.row_values(1)
+    ]
+
+    while headers and headers[-1] == "":
+        headers.pop()
+
+    if not headers:
+
+        trial_ws.update(
+            range_name="A1:G1",
+            values=[TRIAL_HEADERS]
+        )
+
+    elif headers != TRIAL_HEADERS:
+
+        raise ValueError(
+            "Header worksheet Trials tidak sesuai.\n"
+            f"Seharusnya: {TRIAL_HEADERS}\n"
+            f"Ditemukan: {headers}"
+        )
+
+    return trial_ws
 
 
 trial_sheet = get_trial_sheet()
@@ -102,19 +212,30 @@ def save_member(data):
 
     try:
 
-        print("=== DATA KE GOOGLE SHEET ===")
+        print("=== DATA KE GOOGLE SHEETS ===")
         print(data)
 
-        sheet.append_row([
+        row = [
             data.get("telegram_id", ""),
             data.get("username", ""),
             data.get("nama", ""),
-            data.get("paket", ""),
+
+            # Kompatibilitas dengan data lama
+            data.get("broker", ""),
+
             data.get("harga", ""),
             data.get("register", ""),
             data.get("expired", ""),
-            data.get("status", "")
-        ])
+            data.get("status", ""),
+            data.get("referral", ""),
+            data.get("id_wallet", ""),
+            data.get("gmail_broker", "")
+        ]
+
+        sheet.append_row(
+            row,
+            value_input_option="USER_ENTERED"
+        )
 
         print("[MEMBER] Berhasil disimpan.")
 
@@ -134,7 +255,9 @@ def save_member(data):
 
 def has_telegram_id(telegram_id):
 
-    target_id = str(telegram_id).strip()
+    target_id = str(
+        telegram_id
+    ).strip()
 
     try:
 
@@ -142,8 +265,14 @@ def has_telegram_id(telegram_id):
             f"[TRIAL CHECK] Mengecek Telegram ID: {target_id}"
         )
 
-        # Check paid/member records
-        member_records = sheet.get_all_records()
+        # ---------------------------------------------
+        # CHECK MEMBERS
+        # ---------------------------------------------
+
+        member_records = read_records(
+            sheet,
+            MEMBER_HEADERS
+        )
 
         for row in member_records:
 
@@ -153,12 +282,20 @@ def has_telegram_id(telegram_id):
 
             if existing_id == target_id:
 
-                print("[TRIAL CHECK] ID ditemukan di Members.")
+                print(
+                    "[TRIAL CHECK] ID ditemukan di Members."
+                )
 
                 return True
 
-        # Check trial records
-        trial_records = trial_sheet.get_all_records()
+        # ---------------------------------------------
+        # CHECK TRIALS
+        # ---------------------------------------------
+
+        trial_records = read_records(
+            trial_sheet,
+            TRIAL_HEADERS
+        )
 
         for row in trial_records:
 
@@ -168,19 +305,26 @@ def has_telegram_id(telegram_id):
 
             if existing_id == target_id:
 
-                print("[TRIAL CHECK] ID ditemukan di Trials.")
+                print(
+                    "[TRIAL CHECK] ID ditemukan di Trials."
+                )
 
                 return True
 
-        print("[TRIAL CHECK] ID belum pernah tercatat.")
+        print(
+            "[TRIAL CHECK] ID belum pernah tercatat."
+        )
 
         return False
 
     except Exception as e:
 
-        print("[TRIAL CHECK] Gagal mengecek Google Sheets:", e)
+        print(
+            "[TRIAL CHECK] Gagal mengecek Google Sheets:",
+            e
+        )
 
-        # Fail closed: jangan berikan trial jika Sheets gagal
+        # Jangan memberikan trial jika database gagal
         raise
 
 
@@ -190,11 +334,16 @@ def has_telegram_id(telegram_id):
 
 def get_trial_by_id(telegram_id):
 
-    target_id = str(telegram_id).strip()
+    target_id = str(
+        telegram_id
+    ).strip()
 
     try:
 
-        records = trial_sheet.get_all_records()
+        records = read_records(
+            trial_sheet,
+            TRIAL_HEADERS
+        )
 
         for index, row in enumerate(records, start=2):
 
@@ -205,6 +354,7 @@ def get_trial_by_id(telegram_id):
             if existing_id == target_id:
 
                 result = dict(row)
+
                 result["row_number"] = index
 
                 return result
@@ -213,7 +363,10 @@ def get_trial_by_id(telegram_id):
 
     except Exception as e:
 
-        print("[TRIAL] Gagal membaca data:", e)
+        print(
+            "[TRIAL] Gagal membaca data:",
+            e
+        )
 
         raise
 
@@ -231,18 +384,30 @@ def create_trial(data, duration_minutes=60):
         ).strip()
 
         if not telegram_id:
-            raise ValueError("Telegram ID kosong.")
+            raise ValueError(
+                "Telegram ID kosong."
+            )
 
-        # Double-check supaya ID tidak mendapatkan trial ulang
+        # ---------------------------------------------
+        # DOUBLE CHECK TELEGRAM ID
+        # ---------------------------------------------
+
         if has_telegram_id(telegram_id):
 
             print(
-                f"[TRIAL] ID {telegram_id} sudah pernah tercatat."
+                f"[TRIAL] ID {telegram_id} "
+                "sudah pernah tercatat."
             )
 
             return False
 
-        now = datetime.now(JAKARTA_TZ)
+        # ---------------------------------------------
+        # CALCULATE TRIAL TIME
+        # ---------------------------------------------
+
+        now = datetime.now(
+            JAKARTA_TZ
+        )
 
         expired = now + timedelta(
             minutes=duration_minutes
@@ -256,18 +421,25 @@ def create_trial(data, duration_minutes=60):
             "%Y-%m-%d %H:%M:%S"
         )
 
-        trial_sheet.append_row([
-            telegram_id,
-            data.get("username", ""),
-            data.get("nama", ""),
-            started_text,
-            expired_text,
-            "ACTIVE",
-            "FALSE"
-        ])
+        # ---------------------------------------------
+        # SAVE TO GOOGLE SHEETS
+        # ---------------------------------------------
+
+        trial_sheet.append_row(
+            [
+                telegram_id,
+                data.get("username", ""),
+                data.get("nama", ""),
+                started_text,
+                expired_text,
+                "ACTIVE",
+                "FALSE"
+            ],
+            value_input_option="USER_ENTERED"
+        )
 
         print(
-            f"[TRIAL] Trial dibuat untuk {telegram_id}"
+            f"[TRIAL] Trial berhasil dibuat untuk {telegram_id}"
         )
 
         return {
@@ -280,7 +452,10 @@ def create_trial(data, duration_minutes=60):
 
     except Exception as e:
 
-        print("[TRIAL] Gagal membuat trial:", e)
+        print(
+            "[TRIAL] Gagal membuat trial:",
+            e
+        )
 
         raise
 
@@ -293,9 +468,14 @@ def get_expired_trials():
 
     try:
 
-        records = trial_sheet.get_all_records()
+        records = read_records(
+            trial_sheet,
+            TRIAL_HEADERS
+        )
 
-        now = datetime.now(JAKARTA_TZ)
+        now = datetime.now(
+            JAKARTA_TZ
+        )
 
         expired_trials = []
 
@@ -327,12 +507,15 @@ def get_expired_trials():
                 expired_time = datetime.strptime(
                     expired_text,
                     "%Y-%m-%d %H:%M:%S"
-                ).replace(tzinfo=JAKARTA_TZ)
+                ).replace(
+                    tzinfo=JAKARTA_TZ
+                )
 
             except ValueError:
 
                 print(
-                    f"[TRIAL] Format tanggal tidak valid: {expired_text}"
+                    f"[TRIAL] Format tanggal tidak valid: "
+                    f"{expired_text}"
                 )
 
                 continue
@@ -343,13 +526,18 @@ def get_expired_trials():
 
                 trial_data["row_number"] = index
 
-                expired_trials.append(trial_data)
+                expired_trials.append(
+                    trial_data
+                )
 
         return expired_trials
 
     except Exception as e:
 
-        print("[TRIAL] Gagal membaca expired trials:", e)
+        print(
+            "[TRIAL] Gagal membaca expired trials:",
+            e
+        )
 
         raise
 
@@ -360,16 +548,16 @@ def get_expired_trials():
 
 def mark_trial_expired(telegram_id):
 
-    target_id = str(telegram_id).strip()
+    target_id = str(
+        telegram_id
+    ).strip()
 
     try:
 
-        records = trial_sheet.get_all_records()
-
-        headers = trial_sheet.row_values(1)
-
-        status_column = headers.index("status") + 1
-        notified_column = headers.index("notified") + 1
+        records = read_records(
+            trial_sheet,
+            TRIAL_HEADERS
+        )
 
         for index, row in enumerate(records, start=2):
 
@@ -380,20 +568,20 @@ def mark_trial_expired(telegram_id):
             if existing_id != target_id:
                 continue
 
-            trial_sheet.update_cell(
-                index,
-                status_column,
-                "EXPIRED"
-            )
+            # F = status
+            # G = notified
 
-            trial_sheet.update_cell(
-                index,
-                notified_column,
-                "TRUE"
+            trial_sheet.update(
+                range_name=f"F{index}:G{index}",
+                values=[[
+                    "EXPIRED",
+                    "TRUE"
+                ]]
             )
 
             print(
-                f"[TRIAL] {target_id} berhasil diubah menjadi EXPIRED."
+                f"[TRIAL] {target_id} "
+                "berhasil diubah menjadi EXPIRED."
             )
 
             return True
@@ -402,7 +590,10 @@ def mark_trial_expired(telegram_id):
 
     except Exception as e:
 
-        print("[TRIAL] Gagal update status:", e)
+        print(
+            "[TRIAL] Gagal update status:",
+            e
+        )
 
         raise
 
@@ -415,11 +606,16 @@ def get_expired_group_members():
 
     try:
 
-        records = sheet.get_all_records()
+        records = read_records(
+            sheet,
+            MEMBER_HEADERS
+        )
 
         expired_members = []
 
-        today = datetime.now(JAKARTA_TZ).date()
+        today = datetime.now(
+            JAKARTA_TZ
+        ).date()
 
         for row in records:
 
@@ -430,14 +626,27 @@ def get_expired_group_members():
             if status != "ACTIVE":
                 continue
 
-            paket = str(
+            # -----------------------------------------
+            # PACKAGE CHECK
+            # -----------------------------------------
+            # Struktur Members saat ini tidak memiliki
+            # kolom "paket". Jika data paket lama masih
+            # tersimpan di kolom broker, data tersebut
+            # tetap bisa dikenali.
+            # -----------------------------------------
+
+            package_name = str(
                 row.get("paket", "")
+                or row.get("broker", "")
             ).strip().lower()
 
             group_package = (
-                "6 bulan" in paket
-                or "12 bulan" in paket
-                or "3 tahun" in paket
+                "6 bulan" in package_name
+                or "6month" in package_name
+                or "12 bulan" in package_name
+                or "12month" in package_name
+                or "3 tahun" in package_name
+                or "permanent" in package_name
             )
 
             if not group_package:
@@ -483,7 +692,9 @@ def get_expired_group_members():
 
             if expired_date <= today:
 
-                telegram_id = row.get("telegram_id")
+                telegram_id = row.get(
+                    "telegram_id"
+                )
 
                 if not telegram_id:
                     continue
@@ -492,20 +703,24 @@ def get_expired_group_members():
                     "telegram_id": telegram_id,
                     "username": row.get("username", ""),
                     "nama": row.get("nama", ""),
-                    "paket": row.get("paket", ""),
+                    "broker": row.get("broker", ""),
                     "expired": expired_text,
                     "status": status
                 })
 
         print(
-            f"[EXPIRED] Ditemukan {len(expired_members)} member expired."
+            f"[EXPIRED] Ditemukan "
+            f"{len(expired_members)} member expired."
         )
 
         return expired_members
 
     except Exception as e:
 
-        print("[EXPIRED] Gagal membaca Google Sheets:", e)
+        print(
+            "[EXPIRED] Gagal membaca Google Sheets:",
+            e
+        )
 
         raise
 
@@ -518,16 +733,14 @@ def update_member_status(telegram_id, new_status):
 
     try:
 
-        records = sheet.get_all_records()
+        records = read_records(
+            sheet,
+            MEMBER_HEADERS
+        )
 
-        headers = sheet.row_values(1)
-
-        if "status" not in headers:
-            raise Exception("Kolom status tidak ditemukan.")
-
-        status_column = headers.index("status") + 1
-
-        target_id = str(telegram_id).strip()
+        target_id = str(
+            telegram_id
+        ).strip()
 
         for index, row in enumerate(records, start=2):
 
@@ -538,9 +751,10 @@ def update_member_status(telegram_id, new_status):
             if row_id != target_id:
                 continue
 
+            # Kolom H = status
             sheet.update_cell(
                 index,
-                status_column,
+                8,
                 new_status
             )
 
@@ -554,6 +768,9 @@ def update_member_status(telegram_id, new_status):
 
     except Exception as e:
 
-        print("[MEMBER] Gagal update status:", e)
+        print(
+            "[MEMBER] Gagal update status:",
+            e
+        )
 
         raise
