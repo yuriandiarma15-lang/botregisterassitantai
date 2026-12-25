@@ -1,3 +1,4 @@
+
 import asyncio
 import logging
 import re
@@ -25,9 +26,10 @@ from config import (
 )
 
 from packages import PACKAGE_MAP
+
 from spreadsheet import (
     save_member,
-    has_telegram_id,
+    get_trial_by_id,
     create_trial,
     get_expired_trials,
     mark_trial_expired,
@@ -38,7 +40,6 @@ from spreadsheet import (
 # CONFIG
 # =========================================================
 
-# Urutan paket pada menu pilihan (harga & durasi dibaca dari packages.py)
 PACKAGE_ORDER = ["1month", "6month", "12month", "permanent"]
 
 PERFORMANCE_LOT = 0.01
@@ -47,6 +48,9 @@ DOLLAR_PER_PIP_LOT_001 = 0.10
 TP1_PIPS = 70
 TP2_PIPS = 150
 SL_PIPS = 50
+
+TRIAL_DURATION_MINUTES = 60
+TRIAL_CHECK_INTERVAL = 30
 
 
 # =========================================================
@@ -104,14 +108,15 @@ user_packages = {}
 user_proofs = {}
 user_payment_status = {}
 
+
 # =========================================================
-# PACKAGE DATA (MENGIKUTI packages.py)
+# PACKAGE DATA
 # =========================================================
 
 def get_package_data(package_key: str) -> dict:
     """
-    Harga, label, dan durasi paket selalu diambil dari packages.py.
-    Mengubah harga di packages.py otomatis mengubah seluruh bot.
+    Harga, label, dan durasi paket diambil dari packages.py.
+    Paket 1 bulan ditetapkan Rp300.000.
     """
 
     if package_key not in PACKAGE_MAP:
@@ -123,8 +128,6 @@ def get_package_data(package_key: str) -> dict:
     data["price"] = int(data["price"])
     data["days"] = int(data["days"])
 
-    # Harga final paket 1 bulan: Rp300.000.
-    # Paket lain tetap mengikuti packages.py.
     if package_key == "1month":
         data["price"] = 300000
 
@@ -132,19 +135,25 @@ def get_package_data(package_key: str) -> dict:
 
 
 def get_package_keys() -> list:
-    """Paket yang ditampilkan di menu, sesuai urutan PACKAGE_ORDER."""
+    """Paket yang ditampilkan di menu."""
 
-    keys = [key for key in PACKAGE_ORDER if key in PACKAGE_MAP]
+    keys = [
+        key for key in PACKAGE_ORDER
+        if key in PACKAGE_MAP
+    ]
 
-    # Paket baru di packages.py yang belum ada di PACKAGE_ORDER
-    # tetap ikut ditampilkan di akhir daftar.
-    keys += [key for key in PACKAGE_MAP if key not in keys]
+    keys += [
+        key for key in PACKAGE_MAP
+        if key not in keys
+    ]
 
     return keys
 
 
 def calculate_expired(days: int) -> str:
-    return (datetime.now() + timedelta(days=days)).strftime("%d-%m-%Y")
+    return (
+        datetime.now() + timedelta(days=days)
+    ).strftime("%d-%m-%Y")
 
 
 # =========================================================
@@ -154,7 +163,9 @@ def calculate_expired(days: int) -> str:
 def is_admin(user_id: int) -> bool:
     try:
         if isinstance(ADMIN_IDS, (list, tuple, set)):
-            return int(user_id) in {int(x) for x in ADMIN_IDS}
+            return int(user_id) in {
+                int(x) for x in ADMIN_IDS
+            }
 
         return int(user_id) == int(ADMIN_IDS)
 
@@ -186,14 +197,22 @@ async def safe_callback_answer(
 
 async def remove_keyboard(message: Message):
     try:
-        await message.edit_reply_markup(reply_markup=None)
+        await message.edit_reply_markup(
+            reply_markup=None
+        )
 
     except TelegramBadRequest as error:
         if "message is not modified" not in str(error).lower():
-            logger.warning("Gagal menghapus keyboard: %s", error)
+            logger.warning(
+                "Gagal menghapus keyboard: %s",
+                error,
+            )
 
     except Exception as error:
-        logger.warning("Gagal edit reply markup: %s", error)
+        logger.warning(
+            "Gagal edit reply markup: %s",
+            error,
+        )
 
 
 # =========================================================
@@ -278,7 +297,9 @@ def parse_performance_date(text: str):
         if not match:
             continue
 
-        values = [int(x) for x in match.groups()]
+        values = [
+            int(x) for x in match.groups()
+        ]
 
         try:
             if values[0] > 31:
@@ -307,7 +328,11 @@ def parse_performance(text: str):
         if not line:
             continue
 
-        line = line.replace("📅", "").replace("`", "").strip()
+        line = (
+            line.replace("📅", "")
+            .replace("`", "")
+            .strip()
+        )
 
         # Lewati baris tanggal saja
         if re.search(r"\d{2}[-/]\d{2}[-/]\d{4}", line):
@@ -369,23 +394,39 @@ def parse_performance(text: str):
 
         if signal_match:
             try:
-                entry = float(signal_match.group("entry"))
-                hit_price = float(signal_match.group("hit"))
+                entry = float(
+                    signal_match.group("entry")
+                )
+
+                hit_price = float(
+                    signal_match.group("hit")
+                )
+
             except (TypeError, ValueError):
-                logger.warning("Harga tidak valid: %s", line)
+                logger.warning(
+                    "Harga tidak valid: %s",
+                    line,
+                )
                 continue
 
             results.append({
-                "direction": signal_match.group("direction").upper(),
+                "direction": signal_match.group(
+                    "direction"
+                ).upper(),
                 "time": signal_match.group("time"),
                 "entry": entry,
                 "hit_price": hit_price,
-                "result": signal_match.group("result").upper(),
+                "result": signal_match.group(
+                    "result"
+                ).upper(),
             })
 
             continue
 
-        logger.warning("Performance line tidak dikenali: %s", line)
+        logger.warning(
+            "Performance line tidak dikenali: %s",
+            line,
+        )
 
     return results
 
@@ -394,17 +435,26 @@ def parse_performance(text: str):
 # RESULT PIPS
 # =========================================================
 
-def get_result_pips(direction, entry, hit_price) -> int:
+def get_result_pips(
+    direction,
+    entry,
+    hit_price,
+) -> int:
+
     try:
         direction = str(direction).upper().strip()
         entry = float(entry)
         hit_price = float(hit_price)
 
         if direction == "B":
-            return round((hit_price - entry) * 10)
+            return round(
+                (hit_price - entry) * 10
+            )
 
         if direction == "S":
-            return round((entry - hit_price) * 10)
+            return round(
+                (entry - hit_price) * 10
+            )
 
         return 0
 
@@ -416,9 +466,18 @@ def get_result_pips(direction, entry, hit_price) -> int:
 # RESULT PNL
 # =========================================================
 
-def get_result_pnl(direction, entry, hit_price) -> float:
+def get_result_pnl(
+    direction,
+    entry,
+    hit_price,
+) -> float:
+
     return (
-        get_result_pips(direction, entry, hit_price)
+        get_result_pips(
+            direction,
+            entry,
+            hit_price,
+        )
         * DOLLAR_PER_PIP_LOT_001
     )
 
@@ -431,27 +490,50 @@ def build_performance_message(
     performance,
     performance_date=None,
 ):
+
     signals = [
         item for item in performance
-        if item["result"] in ("TP1", "TP2", "SL")
+        if item["result"] in (
+            "TP1",
+            "TP2",
+            "SL",
+        )
     ]
 
     total = len(signals)
 
-    tp1_count = sum(item["result"] == "TP1" for item in signals)
-    tp2_count = sum(item["result"] == "TP2" for item in signals)
-    sl_count = sum(item["result"] == "SL" for item in signals)
+    tp1_count = sum(
+        item["result"] == "TP1"
+        for item in signals
+    )
+
+    tp2_count = sum(
+        item["result"] == "TP2"
+        for item in signals
+    )
+
+    sl_count = sum(
+        item["result"] == "SL"
+        for item in signals
+    )
 
     pending_count = sum(
-        item["result"] == "PENDING" for item in performance
+        item["result"] == "PENDING"
+        for item in performance
     )
 
     no_signal_count = sum(
-        item["result"] == "NO SIGNAL" for item in performance
+        item["result"] == "NO SIGNAL"
+        for item in performance
     )
 
     wins = tp1_count + tp2_count
-    winrate = (wins / total * 100) if total else 0
+
+    winrate = (
+        wins / total * 100
+        if total
+        else 0
+    )
 
     total_pips = sum(
         get_result_pips(
@@ -474,7 +556,10 @@ def build_performance_message(
     if performance_date is None:
         performance_date = datetime.now()
 
-    date_text = format_date_indonesia(performance_date)
+    date_text = format_date_indonesia(
+        performance_date
+    )
+
     lines = []
 
     for item in performance:
@@ -483,15 +568,21 @@ def build_performance_message(
         result = item["result"]
 
         if result == "PENDING":
-            lines.append(f"- 🕐 {time} | ⏳ <b>PENDING</b>")
+            lines.append(
+                f"- 🕐 {time} | ⏳ <b>PENDING</b>"
+            )
             continue
 
         if result == "NO SIGNAL":
-            lines.append(f"- 🕐 {time} | ⚪ <b>NO SIGNAL</b>")
+            lines.append(
+                f"- 🕐 {time} | ⚪ <b>NO SIGNAL</b>"
+            )
             continue
 
         entry = format_price(item["entry"])
-        hit_price = format_price(item["hit_price"])
+        hit_price = format_price(
+            item["hit_price"]
+        )
 
         if result == "TP1":
             result_icon = "✅ TP1"
@@ -502,7 +593,8 @@ def build_performance_message(
 
         lines.append(
             f"{direction} 🕐 {time} | "
-            f"{entry} → {hit_price} | {result_icon}"
+            f"{entry} → {hit_price} | "
+            f"{result_icon}"
         )
 
     performance_lines = "\n".join(lines)
@@ -550,17 +642,24 @@ def build_package_keyboard() -> InlineKeyboardMarkup:
 
     for key in get_package_keys():
         data = get_package_data(key)
+
         rows.append([
             InlineKeyboardButton(
-                text=f"{data['label']} - Rp {format_rupiah(data['price'])}",
+                text=(
+                    f"{data['label']} - "
+                    f"Rp {format_rupiah(data['price'])}"
+                ),
                 callback_data=f"pkg_{key}",
             )
         ])
 
-    return InlineKeyboardMarkup(inline_keyboard=rows)
+    return InlineKeyboardMarkup(
+        inline_keyboard=rows
+    )
 
 
 async def send_package_menu(chat_id: int):
+
     price_lines = "\n".join(
         f"• <b>{get_package_data(key)['label']}</b> : "
         f"Rp {format_rupiah(get_package_data(key)['price'])}"
@@ -602,12 +701,17 @@ async def send_payment_info(
 
     try:
         data = get_package_data(package_key)
+
     except KeyError:
-        logger.warning("Paket tidak dikenali: %s", package_key)
+        logger.warning(
+            "Paket tidak dikenali: %s",
+            package_key,
+        )
         return False
 
     user_packages[user_id] = package_key
     user_proofs.pop(user_id, None)
+
     user_payment_status[user_id] = "WAITING_PROOF"
 
     price_text = format_rupiah(data["price"])
@@ -686,13 +790,14 @@ bersama <b>XAU AI Assistant Gold</b>.
 
 # =========================================================
 # START
-# - /start 1month | 6month | 12month | permanent
-#   langsung mengirim QRIS sesuai paket dari landing page.
-# - /start tanpa parameter menampilkan menu paket.
 # =========================================================
 
 @dp.message(CommandStart())
-async def start(message: Message, command: CommandObject):
+async def start(
+    message: Message,
+    command: CommandObject,
+):
+
     user = message.from_user
     payload = (command.args or "").strip()
 
@@ -703,92 +808,130 @@ async def start(message: Message, command: CommandObject):
         payload or "-",
     )
 
-    # Deep link paket dari landing page tetap langsung menuju QRIS.
+    # Deep link paket langsung menuju QRIS.
     if payload in PACKAGE_MAP:
+
         sent = await send_payment_info(
             user_id=user.id,
             chat_id=message.chat.id,
             package_key=payload,
         )
+
         if not sent:
             await message.answer(
                 "⚠️ <b>PROSES BELUM BERHASIL</b>\n\n"
                 "Terjadi kendala saat memproses paket. Silakan coba lagi.",
                 parse_mode="HTML",
             )
+
         return
 
-    # Cek riwayat ID dari Google Sheets (Members + Trials).
+    # =====================================================
+    # CEK RIWAYAT TRIAL - HANYA WORKSHEET TRIALS
+    # =====================================================
+
     try:
-        already_registered = await asyncio.to_thread(
-            has_telegram_id, user.id
+        existing_trial = await asyncio.to_thread(
+            get_trial_by_id,
+            user.id,
         )
+
     except Exception:
-        logger.exception("Gagal mengecek Telegram ID di Google Sheets | user=%s", user.id)
+        logger.exception(
+            "Gagal mengecek worksheet Trials | user=%s",
+            user.id,
+        )
+
         await message.answer(
             "⚠️ Sistem sedang tidak dapat mengakses database.\n"
-            "Trial tidak dibuat agar tidak terjadi trial ganda. Silakan coba beberapa saat lagi.",
+            "Trial tidak dibuat agar tidak terjadi trial ganda. "
+            "Silakan coba beberapa saat lagi."
         )
         return
 
-    if already_registered:
+    # Jika ID sudah pernah masuk Trials, tidak boleh trial ulang.
+    if existing_trial:
+
+        logger.info(
+            "Trial ditolak karena ID sudah tercatat | user=%s",
+            user.id,
+        )
+
         await send_package_menu(message.chat.id)
         return
 
-    # Trial 60 menit. Data ID dan waktu expiry dicatat di Google Sheets.
+    # =====================================================
+    # BUAT TRIAL 60 MENIT
+    # =====================================================
+
+    trial_data = {
+        "telegram_id": str(user.id),
+        "username": user.username or "",
+        "nama": user.full_name or "",
+    }
+
     try:
         created = await asyncio.to_thread(
             create_trial,
-            telegram_id=user.id,
-            username=user.username or "",
-            nama=user.full_name or "",
-            duration_minutes=60,
+            trial_data,
+            duration_minutes=TRIAL_DURATION_MINUTES,
         )
-    except TypeError:
-        # Kompatibilitas jika spreadsheet.py memakai positional arguments.
-        created = await asyncio.to_thread(
-            create_trial,
-            user.id,
-            user.username or "",
-            user.full_name or "",
-            60,
-        )
+
     except Exception:
-        logger.exception("Gagal membuat trial di Google Sheets | user=%s", user.id)
+        logger.exception(
+            "Gagal membuat trial | user=%s",
+            user.id,
+        )
+
         await message.answer(
-            "⚠️ Trial belum dapat diaktifkan karena database bermasalah. Silakan coba lagi.",
+            "⚠️ Trial belum dapat diaktifkan karena database bermasalah. "
+            "Silakan coba lagi beberapa saat."
         )
         return
 
-    if created is False or created is None:
-        # Cek ulang jika fungsi menolak karena ID ternyata sudah pernah dipakai.
-        try:
-            exists_now = await asyncio.to_thread(has_telegram_id, user.id)
-        except Exception:
-            exists_now = True
-        if exists_now:
-            await send_package_menu(message.chat.id)
-        else:
-            await message.answer("⚠️ Trial belum berhasil dibuat. Silakan hubungi Admin.")
+    if not created:
+
+        logger.warning(
+            "Trial tidak berhasil dibuat | user=%s",
+            user.id,
+        )
+
+        await message.answer(
+            "⚠️ Trial belum berhasil dibuat. "
+            "Silakan coba kembali beberapa saat lagi."
+        )
         return
 
-    trial_keyboard = InlineKeyboardMarkup(inline_keyboard=[[
-        InlineKeyboardButton(
-            text="🤖 MULAI TRIAL AI ASSISTANT",
-            url=SIGNAL_BOT,
-        )
-    ]])
+    logger.info(
+        "TRIAL BERHASIL DIBUAT | user=%s | durasi=%s menit",
+        user.id,
+        TRIAL_DURATION_MINUTES,
+    )
+
+    trial_keyboard = InlineKeyboardMarkup(
+        inline_keyboard=[[
+            InlineKeyboardButton(
+                text="🤖 MULAI TRIAL AI ASSISTANT",
+                url=SIGNAL_BOT,
+            )
+        ]]
+    )
 
     await message.answer(
         """🎁 <b>TRIAL GRATIS 60 MENIT AKTIF</b>
 
 Selamat datang di <b>XAU AI Assistant Gold</b>.
 
-Akses trial berlaku selama <b>60 menit</b> sejak aktivasi.
-Trial hanya dapat digunakan <b>1 kali untuk setiap Telegram ID</b>.
+Akses trial berlaku selama <b>60 menit</b>
+sejak aktivasi.
+
+Trial hanya dapat digunakan
+<b>1 kali untuk setiap Telegram ID</b>.
 
 Klik tombol di bawah untuk membuka AI Assistant.
-Setelah waktu trial habis, silakan pilih paket berlangganan.""",
+
+Setelah waktu trial habis, silakan pilih
+paket berlangganan.""",
         reply_markup=trial_keyboard,
         parse_mode="HTML",
     )
@@ -800,6 +943,7 @@ Setelah waktu trial habis, silakan pilih paket berlangganan.""",
 
 @dp.callback_query(F.data.startswith("pkg_"))
 async def choose_package(callback: CallbackQuery):
+
     package_key = callback.data.split("_", 1)[1]
 
     if package_key not in PACKAGE_MAP:
@@ -835,6 +979,7 @@ Silakan tekan /start untuk mencoba kembali.
 
 @dp.callback_query(F.data == "upload")
 async def upload_request(callback: CallbackQuery):
+
     await callback.message.answer(
         """
 📸 <b>UPLOAD BUKTI PEMBAYARAN</b>
@@ -863,6 +1008,7 @@ kepada Admin.
 
 @dp.message(F.photo)
 async def receive_payment(message: Message):
+
     user_id = message.from_user.id
     package_key = user_packages.get(user_id)
 
@@ -880,6 +1026,7 @@ dan menerima QRIS pembayaran.
 
     try:
         data = get_package_data(package_key)
+
     except Exception:
         await message.answer(
             "❌ Data pembayaran tidak ditemukan. Silakan tekan /start."
@@ -887,6 +1034,7 @@ dan menerima QRIS pembayaran.
         return
 
     proof = message.photo[-1].file_id
+
     user_proofs[user_id] = proof
     user_payment_status[user_id] = "PROOF_SENT"
 
@@ -896,7 +1044,9 @@ dan menerima QRIS pembayaran.
         else "-"
     )
 
-    full_name = message.from_user.full_name or "-"
+    full_name = (
+        message.from_user.full_name or "-"
+    )
 
     admin_keyboard = InlineKeyboardMarkup(
         inline_keyboard=[[
@@ -1011,10 +1161,10 @@ seperti Nama, Broker, atau Gmail.
 
 @dp.message(F.text & ~F.text.startswith("/"))
 async def text_message_handler(message: Message):
+
     user_id = message.from_user.id
     status = user_payment_status.get(user_id)
 
-    # Admin dapat mengirim data performance melalui chat pribadi.
     if is_admin(user_id):
         await process_performance_message(message)
         return
@@ -1031,7 +1181,9 @@ async def text_message_handler(message: Message):
         )
         return
 
-    await message.answer("Silakan tekan /start untuk memilih paket.")
+    await message.answer(
+        "Silakan tekan /start untuk memilih paket."
+    )
 
 
 # =========================================================
@@ -1040,6 +1192,7 @@ async def text_message_handler(message: Message):
 
 @dp.callback_query(F.data.startswith("approve_"))
 async def approve(callback: CallbackQuery):
+
     if not is_admin(callback.from_user.id):
         await safe_callback_answer(
             callback,
@@ -1049,7 +1202,10 @@ async def approve(callback: CallbackQuery):
         return
 
     try:
-        user_id = int(callback.data.split("_", 1)[1])
+        user_id = int(
+            callback.data.split("_", 1)[1]
+        )
+
     except (ValueError, IndexError):
         await safe_callback_answer(
             callback,
@@ -1076,7 +1232,6 @@ async def approve(callback: CallbackQuery):
         )
         return
 
-    # Hindari klik berulang pada tombol approval yang sama.
     if user_payment_status.get(user_id) == "APPROVED":
         await safe_callback_answer(
             callback,
@@ -1088,11 +1243,13 @@ async def approve(callback: CallbackQuery):
     try:
         data = get_package_data(package_key)
         user = await bot.get_chat(user_id)
+
     except Exception:
         logger.exception(
             "Gagal mengambil data user/package | user=%s",
             user_id,
         )
+
         await safe_callback_answer(
             callback,
             "Gagal mengambil data user.",
@@ -1151,13 +1308,12 @@ User ID:
 <code>{user_id}</code>
 
 Error:
-<code>{error}</code>
+<code>{html.escape(str(error))}</code>
 """,
             parse_mode="HTML",
         )
         return
 
-    # Status disimpan setelah Google Sheets berhasil.
     user_payment_status[user_id] = "APPROVED"
 
     member_keyboard = InlineKeyboardMarkup(
@@ -1226,7 +1382,7 @@ User ID:
 <code>{user_id}</code>
 
 Error:
-<code>{error}</code>
+<code>{html.escape(str(error))}</code>
 """,
             parse_mode="HTML",
         )
@@ -1251,6 +1407,7 @@ Error:
     )
 
     await remove_keyboard(callback.message)
+
     await safe_callback_answer(
         callback,
         "Member berhasil diaktifkan.",
@@ -1259,9 +1416,6 @@ Error:
     user_packages.pop(user_id, None)
     user_proofs.pop(user_id, None)
 
-    # Status APPROVED dipertahankan agar approval ganda
-    # tidak memproses membership lagi.
-
 
 # =========================================================
 # REJECT MEMBER
@@ -1269,6 +1423,7 @@ Error:
 
 @dp.callback_query(F.data.startswith("reject_"))
 async def reject(callback: CallbackQuery):
+
     if not is_admin(callback.from_user.id):
         await safe_callback_answer(
             callback,
@@ -1278,7 +1433,10 @@ async def reject(callback: CallbackQuery):
         return
 
     try:
-        user_id = int(callback.data.split("_", 1)[1])
+        user_id = int(
+            callback.data.split("_", 1)[1]
+        )
+
     except (ValueError, IndexError):
         await safe_callback_answer(
             callback,
@@ -1359,6 +1517,7 @@ bahwa pembayaran belum dapat diverifikasi.
 
 @dp.message(F.text.startswith("/sent"))
 async def sent_to_user(message: Message):
+
     if not is_admin(message.from_user.id):
         return
 
@@ -1393,7 +1552,7 @@ async def sent_to_user(message: Message):
         await message.answer(
             f"✅ <b>Pesan berhasil dikirim</b>\n\n"
             f"🆔 Target: <code>{target_id}</code>\n"
-            f"💬 Isi: {text_to_send}",
+            f"💬 Isi: {html.escape(text_to_send)}",
             parse_mode="HTML",
         )
 
@@ -1406,7 +1565,7 @@ async def sent_to_user(message: Message):
         await message.answer(
             f"❌ <b>Pesan gagal dikirim</b>\n\n"
             f"🆔 Target: <code>{target_id}</code>\n"
-            f"⚠️ Error: <code>{error}</code>",
+            f"⚠️ Error: <code>{html.escape(str(error))}</code>",
             parse_mode="HTML",
         )
 
@@ -1416,6 +1575,7 @@ async def sent_to_user(message: Message):
 # =========================================================
 
 async def process_performance_message(message: Message):
+
     if not is_admin(message.from_user.id):
         return
 
@@ -1448,7 +1608,11 @@ B 13:00 | 4637 | 4632 | SL</code>
         return
 
     signal_count = sum(
-        item["result"] in ("TP1", "TP2", "SL")
+        item["result"] in (
+            "TP1",
+            "TP2",
+            "SL",
+        )
         for item in performance
     )
 
@@ -1519,7 +1683,7 @@ ke Channel Umum.
 ❌ <b>GAGAL MENGIRIM PERFORMANCE</b>
 
 ⚠️ Error:
-<code>{error}</code>
+<code>{html.escape(str(error))}</code>
 
 Pastikan bot sudah menjadi ADMIN
 di Channel Umum dan memiliki izin posting.
@@ -1533,12 +1697,19 @@ di Channel Umum dan memiliki izin posting.
 # =========================================================
 
 async def trial_expiry_worker():
-    """Memeriksa trial yang habis dari Google Sheets setiap 30 detik."""
+    """
+    Memeriksa trial yang habis dari worksheet Trials
+    setiap 30 detik.
+    """
+
     while True:
         try:
-            expired_trials = await asyncio.to_thread(get_expired_trials)
+            expired_trials = await asyncio.to_thread(
+                get_expired_trials
+            )
 
             for trial in expired_trials or []:
+
                 try:
                     user_id = int(
                         trial.get("telegram_id")
@@ -1556,17 +1727,33 @@ Untuk melanjutkan menggunakan XAU AI Assistant Gold,
 silakan pilih paket berlangganan di bawah ini.""",
                         parse_mode="HTML",
                     )
+
                     await send_package_menu(user_id)
-                    await asyncio.to_thread(mark_trial_expired, user_id)
-                    logger.info("Trial expired diproses | user=%s", user_id)
+
+                    await asyncio.to_thread(
+                        mark_trial_expired,
+                        user_id,
+                    )
+
+                    logger.info(
+                        "Trial expired diproses | user=%s",
+                        user_id,
+                    )
 
                 except Exception:
-                    logger.exception("Gagal memproses trial expired: %s", trial)
+                    logger.exception(
+                        "Gagal memproses trial expired: %s",
+                        trial,
+                    )
 
         except Exception:
-            logger.exception("Trial expiry worker gagal membaca Google Sheets")
+            logger.exception(
+                "Trial expiry worker gagal membaca Google Sheets"
+            )
 
-        await asyncio.sleep(30)
+        await asyncio.sleep(
+            TRIAL_CHECK_INTERVAL
+        )
 
 
 # =========================================================
@@ -1574,13 +1761,20 @@ silakan pilih paket berlangganan di bawah ini.""",
 # =========================================================
 
 async def main():
+
     logger.info("==========================================")
     logger.info("XAU AI Assistant Bot Running")
-    logger.info("Trial: 60 menit | database: Google Sheets")
+    logger.info(
+        "Trial: %s menit | database: Google Sheets",
+        TRIAL_DURATION_MINUTES,
+    )
+    logger.info("Trial history: worksheet Trials ONLY")
     logger.info("Paket 1 Bulan: Rp300.000")
 
     for key in get_package_keys():
+
         data = get_package_data(key)
+
         logger.info(
             "Paket %-10s : %-8s | Rp %s | %s hari",
             key,
@@ -1592,20 +1786,33 @@ async def main():
     logger.info("Akses grup diskusi: NONAKTIF")
     logger.info("Paket berbayar: verifikasi bukti QRIS")
     logger.info("Performance channel: AKTIF")
-    logger.info("Public Channel ID: %s", PUBLIC_CHANNEL_ID)
-    logger.info("Payment Group ID: %s", PAYMENT_GROUP_ID)
+    logger.info(
+        "Public Channel ID: %s",
+        PUBLIC_CHANNEL_ID,
+    )
+    logger.info(
+        "Payment Group ID: %s",
+        PAYMENT_GROUP_ID,
+    )
     logger.info("Admin IDs: %s", ADMIN_IDS)
     logger.info("==========================================")
 
-    worker_task = asyncio.create_task(trial_expiry_worker())
+    worker_task = asyncio.create_task(
+        trial_expiry_worker()
+    )
+
     try:
         await dp.start_polling(bot)
+
     finally:
         worker_task.cancel()
+
         try:
             await worker_task
+
         except asyncio.CancelledError:
             pass
+
         await bot.session.close()
 
 
@@ -1614,7 +1821,11 @@ async def main():
 # =========================================================
 
 if __name__ == "__main__":
+
     try:
         asyncio.run(main())
+
     except KeyboardInterrupt:
-        logger.info("Bot dihentikan manual.")
+        logger.info(
+            "Bot dihentikan manual."
+        )
